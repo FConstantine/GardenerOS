@@ -7,8 +7,7 @@ mod lang_items;
 #[macro_use]
 pub mod console;
 
-use syscall::{sys_write, sys_exit};
-use crate::syscall::sys_yield;
+use syscall::{sys_write, sys_exit, sys_yield, sys_get_time};
 
 pub fn yield_() -> isize { sys_yield() }
 
@@ -19,6 +18,8 @@ pub fn write(fd: usize, buf: &[u8]) -> isize {
 pub fn exit(exit_code: i32) -> isize {
     sys_exit(exit_code)
 }
+
+pub fn get_time() -> isize { sys_get_time() } 
 
 fn clear_bss() {
     extern "C" {
