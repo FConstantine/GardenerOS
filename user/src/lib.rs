@@ -7,9 +7,11 @@ mod lang_items;
 #[macro_use]
 pub mod console;
 
-use syscall::{sys_write, sys_exit, sys_yield, sys_get_time};
+use syscall::{sys_exit, sys_get_time, sys_write, sys_yield};
 
-pub fn yield_() -> isize { sys_yield() }
+pub fn yield_() -> isize {
+    sys_yield()
+}
 
 pub fn write(fd: usize, buf: &[u8]) -> isize {
     sys_write(fd, buf)
@@ -19,24 +21,13 @@ pub fn exit(exit_code: i32) -> isize {
     sys_exit(exit_code)
 }
 
-pub fn get_time() -> isize { sys_get_time() } 
-
-fn clear_bss() {
-    extern "C" {
-        fn start_bss();
-        fn end_bss();
-    }
-    let start_bss_ptr = start_bss as *const () as usize;
-    let end_bss_ptr = end_bss as *const () as usize;
-    for addr in start_bss_ptr..end_bss_ptr {
-        unsafe { (addr as *mut u8).write_volatile(0); }
-    }
+pub fn get_time() -> isize {
+    sys_get_time()
 }
 
 #[no_mangle]
 #[link_section = ".text.entry"]
 pub extern "C" fn _start() -> ! {
-    clear_bss();
     exit(main());
     loop {}
 }

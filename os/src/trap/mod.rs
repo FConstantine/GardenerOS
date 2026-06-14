@@ -1,82 +1,105 @@
-use core::arch::global_asm;
+use core::arch::{asm, global_asm};
 
 global_asm!(include_str!("trap.S"));
-
-pub fn init() {
-    extern "C" { fn __alltraps(); }
-    unsafe {
-        stvec::write(__alltraps as *const () as usize, TrapMode::Direct);
-    }
-}
 
 mod context;
 
 use riscv::register::{
     mtvec::TrapMode,
-    stvec,
-    scause::{
-        self,
-        Trap,
-        Exception,
-        Interrupt, // 引入中断枚举
-    },
+    scause::{self, Exception, Interrupt, Trap},
     stval,
-    sie, // 引入内核中断使能寄存器
+    stvec,
+    sie,
 };
 
+use crate::config::{TRAMPOLINE, TRAP_CONTEXT};
 use crate::syscall::syscall;
-// 引入任务模块的退出和挂起函数
 use crate::task::{
-    exit_current_and_run_next,
-    suspend_current_and_run_next,
+    current_trap_cx, current_user_token, exit_current_and_run_next, suspend_current_and_run_next,
 };
-// 引入计时器模块设置下一个触发点的函数
 use crate::timer::set_next_trigger;
 
-/// 开启 S 特权级的时钟中断
+pub use context::TrapContext;
+
+pub fn init() {
+    set_kernel_trap_entry();
+}
+
+fn set_kernel_trap_entry() {
+    unsafe {
+        stvec::write(trap_from_kernel as *const () as usize, TrapMode::Direct);
+    }
+}
+
+fn set_user_trap_entry() {
+    unsafe {
+        stvec::write(TRAMPOLINE as *const () as usize, TrapMode::Direct);
+    }
+}
+
 pub fn enable_timer_interrupt() {
-    unsafe { 
-        sie::set_stimer(); 
+    unsafe {
+        sie::set_stimer();
     }
 }
 
 #[no_mangle]
-pub fn trap_handler(cx: &mut TrapContext) -> &mut TrapContext {
+pub fn trap_handler() -> ! {
+    set_kernel_trap_entry();
+    let cx = current_trap_cx();
     let scause = scause::read();
     let stval = stval::read();
-    
     match scause.cause() {
-        // 1. 系统调用
         Trap::Exception(Exception::UserEnvCall) => {
             cx.sepc += 4;
             cx.x[10] = syscall(cx.x[17], [cx.x[10], cx.x[11], cx.x[12]]) as usize;
         }
-        
-        // 2. 访存错误异常
-        Trap::Exception(Exception::StoreFault) |
-        Trap::Exception(Exception::StorePageFault) => {
-            println!("[kernel] PageFault in application, bad addr = {:#x}, bad instruction = {:#x}, core dumped.", stval, cx.sepc);
-            exit_current_and_run_next(); // 退出当前应用，切换到下一个
+        Trap::Exception(Exception::StoreFault) | Trap::Exception(Exception::StorePageFault) => {
+            println!(
+                "[kernel] PageFault in application, bad addr = {:#x}, bad instruction = {:#x}, core dumped.",
+                stval, cx.sepc
+            );
+            exit_current_and_run_next();
         }
-        
-        // 3. 非法指令异常
         Trap::Exception(Exception::IllegalInstruction) => {
             println!("[kernel] IllegalInstruction in application, core dumped.");
-            exit_current_and_run_next(); // 退出当前应用，切换到下一个
+            exit_current_and_run_next();
         }
-        
-        // 4. 时钟中断（抢占式调度的核心触发点）
         Trap::Interrupt(Interrupt::SupervisorTimer) => {
-            set_next_trigger();             // 设置下一次时钟中断的时间点
-            suspend_current_and_run_next(); // 挂起当前应用，切换到下一个
+            set_next_trigger();
+            suspend_current_and_run_next();
         }
-        
-        // 5. 未支持的 Trap 类型
         _ => {
             panic!("Unsupported trap {:?}, stval = {:#x}!", scause.cause(), stval);
         }
     }
-    cx
+    trap_return();
 }
 
-pub use context::TrapContext;
+#[no_mangle]
+pub fn trap_return() -> ! {
+    set_user_trap_entry();
+    let trap_cx_ptr = TRAP_CONTEXT;
+    let user_satp = current_user_token();
+    extern "C" {
+        fn __alltraps();
+        fn __restore();
+    }
+    let restore_va =
+        __restore as *const () as usize - __alltraps as *const () as usize + TRAMPOLINE;
+    unsafe {
+        asm!(
+            "fence.i",
+            "jr {restore_va}",
+            restore_va = in(reg) restore_va,
+            in("a0") trap_cx_ptr,
+            in("a1") user_satp,
+            options(noreturn)
+        );
+    }
+}
+
+#[no_mangle]
+pub fn trap_from_kernel() -> ! {
+    panic!("a trap from kernel!");
+}
