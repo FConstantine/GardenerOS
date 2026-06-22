@@ -1,5 +1,4 @@
 use crate::sbi::shutdown;
-use crate::println;
 use core::panic::PanicInfo;
 
 #[panic_handler]
